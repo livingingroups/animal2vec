@@ -264,6 +264,12 @@ proposals can match a truth only once. We retain the full truth count in recall
 and AP, including truths with no proposals. We do not create background rows or
 give missed truths synthetic confidence scores.
 
+Ground-truth events are contiguous positive runs in the existing rasterized
+target timeline. Touching or overlapping same-class annotations can merge at
+that earlier rasterization step; annotation-instance evaluation would require
+retaining the original annotation intervals. Historical segmented AP, precision,
+recall and F1 are not comparable with these corrected event scores.
+
 AP integrates the all-points precision envelope after grouping equal-score
 proposals into one PR point. `event_average_precision` averages AP over classes
 with ground-truth support; `event_micro_average_precision` pools detections
