@@ -13,7 +13,8 @@ common:
 checkpoint:
   save_interval: 13  # that is every 1174 updates
   keep_last_epochs: 10  # keep roughly all seven finetuning and the last three freeze update checkpoints
-  best_checkpoint_metric: metrics/finetune/f1
+  best_checkpoint_metric: event_average_precision
+  maximize_best_checkpoint_metric: true
 
 task:
   _name: audio_ccas

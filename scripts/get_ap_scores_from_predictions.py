@@ -1,5 +1,6 @@
 import argparse
 import ast
+import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -9,6 +10,9 @@ import pandas as pd
 from numpy.typing import NDArray
 from sklearn.metrics import average_precision_score
 from tqdm import tqdm
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from event_metrics import Detection, GroundTruth, evaluate_events
 
 
 def get_lbl_path_from_wav_path(wav_path: Path) -> Path:
@@ -21,20 +25,20 @@ def remove_empty_rows(
     predictions: NDArray, targets: NDArray
 ) -> Tuple[NDArray, NDArray]:
     """
-    When saving the predictions, the predictions and targets are interpolated with a lot of empty predictions.
-    This makes the predictions and the targets very large, and slows down the calculation of the average precision. 
-    This function removes rows where all target values are zero; this doesn't affect the average precision calculation.
-    This assumes that the targets have at least one positive class for each audio clip (eg row).
+    Compatibility no-op. Zero-label rows may contain genuine false positives;
+    they must never be removed based only on labels. New event exports contain
+    no padding and do not use this helper.
     
     Args:
         predictions (NDArray): Array of shape (num_segments, num_classes) containing the predictions.
         targets (NDArray): Array of shape (num_segments, num_classes) containing target labels.
     Returns:
-        Tuple[NDArray, NDArray]: Filtered predictions and targets with empty rows removed.
+        Tuple[NDArray, NDArray]: Unchanged predictions and targets.
 
     """
-    non_empty_indices = np.where(targets.sum(axis=1) != 0)[0]
-    return predictions[non_empty_indices], targets[non_empty_indices]
+    # All-zero-target rows may be genuine false positives, not padding.
+    # The old filter silently removed them and inflated AP.
+    return predictions, targets
 
 
 def get_predictions(
@@ -85,7 +89,7 @@ def get_tot_duration_vocalizations(targets: NDArray, targets_sample_rate: int) -
     return np.round(total_duration_min, 1).tolist()
 
 
-def get_results_from_predictions(
+def get_legacy_results_from_predictions(
     predictions_file_path: str,
     unique_labels: List[str],
     sample_rate: int = 200,
@@ -150,6 +154,45 @@ def get_results_from_predictions(
     return results_df
 
 
+def get_results_from_predictions(predictions_file_path, unique_labels, sample_rate=200,
+                                 output_file_path=None, iou_threshold=.1,
+                                 confidence_threshold=.5):
+    """Score real exported event proposals; old padded files require re-export.
+
+    No synthetic detection represents a missed truth. Every exported truth is
+    counted in recall, and every unmatched/duplicate proposal remains a FP.
+    """
+    predictions, truths = [], []
+    duration_frames = np.zeros(len(unique_labels))
+    with h5py.File(predictions_file_path, "r") as data:
+        for recording, group in data.items():
+            if "event_predictions" not in group or "event_truths" not in group:
+                raise ValueError("Legacy padded export is not valid event AP; re-export event records, or explicitly call get_legacy_results_from_predictions.")
+            predictions.extend(Detection(recording, int(label), start, end, score)
+                               for label, start, end, score in group["event_predictions"][:])
+            truths.extend(GroundTruth(recording, int(label), start, end)
+                          for label, start, end in group["event_truths"][:])
+            duration_frames += group["target"][:].sum(axis=0)
+    result = evaluate_events(predictions, truths, len(unique_labels), iou_threshold=iou_threshold,
+                             confidence_threshold=confidence_threshold)
+    rows = []
+    for index, (label, entry) in enumerate(zip(unique_labels, result["classwise"])):
+        rows.append({"Voc. type": label, "Number of voc.": sum(t.label == index for t in truths),
+                     "Total duration voc. (min)": duration_frames[index] / (sample_rate * 60),
+                     "Average Precision": entry["average_precision"], "Precision": entry["precision"],
+                     "Recall": entry["recall"], "TP": entry["tp"], "FP": entry["fp"], "FN": entry["fn"]})
+    rows.append({"Voc. type": "macro", "Number of voc.": len(truths),
+                 "Average Precision": result["average_precision"]})
+    rows.append({"Voc. type": "micro", "Number of voc.": len(truths),
+                 "Average Precision": result["micro_average_precision"],
+                 "Precision": result["precision"], "Recall": result["recall"],
+                 "TP": result["tp"], "FP": result["fp"], "FN": result["fn"]})
+    table = pd.DataFrame(rows)
+    if output_file_path is not None:
+        table.to_csv(output_file_path, index=False)
+    return table
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -169,9 +212,14 @@ if __name__ == "__main__":
         default=None,
         help="Path to save the results as a csv file. If not provided, the results will not be saved.",
     )
+    parser.add_argument("--iou-threshold", type=float, default=.1)
+    parser.add_argument("--confidence-threshold", type=float, default=.5,
+                        help="Operating point only; AP sweeps all exported proposals.")
     args = parser.parse_args()
     get_results_from_predictions(
         predictions_file_path=args.predictions_file_path,
         unique_labels=ast.literal_eval(args.unique_labels),
         output_file_path=args.output_file_path,
+        iou_threshold=args.iou_threshold,
+        confidence_threshold=args.confidence_threshold,
     )

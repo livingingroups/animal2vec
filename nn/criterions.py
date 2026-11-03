@@ -16,6 +16,7 @@ from fairseq.criterions.label_smoothed_cross_entropy import LabelSmoothedCrossEn
     LabelSmoothedCrossEntropyCriterionConfig
 from fairseq.criterions.model_criterion import ModelCriterion, ModelCriterionConfig
 from nn import confusion, sigmoid_focal_loss, ConcatTensorMeter
+from event_evaluation import retain_validation_batch
 from sklearn import metrics as sklearn_metrics
 import numpy as np
 
@@ -40,10 +41,10 @@ class LabelSmoothedCrossEntropyCriterionConfigModifiedLogs(LabelSmoothedCrossEnt
     )
     metric_threshold: float = field(
         default=0.25,
-        metadata={"help": "The minimum likelihood which is deemed a prediction"},
+        metadata={"help": "Fixed avg/max proposal cutoff and frame decision threshold; separate from event confidence_threshold."},
     )
     iou_threshold: float = field(
-        default=0.,
+        default=0.1,
         metadata={"help": "The minimum IoU that is needed for a prediction to be counted as "
                           "overlapping. 0 means that even a single frame overlap is enough, "
                           "while 1 means that only a perfect overlap is counted as overlap."},
@@ -78,6 +79,7 @@ class LabelSmoothedCrossEntropyCriterionConfigModifiedLogs(LabelSmoothedCrossEnt
     )
 
     can_sum: bool = True
+    confidence_threshold: float = field(default=0.5, metadata={"help": "Event operating confidence cutoff; AP sweeps fixed proposals."})
 
 
 @dataclass
@@ -94,10 +96,10 @@ class ExpandedModelCriterionConfig(ModelCriterionConfig):
     )
     metric_threshold: float = field(
         default=0.25,
-        metadata={"help": "The minimum likelihood which is deemed a prediction"},
+        metadata={"help": "Fixed avg/max proposal cutoff and frame decision threshold; separate from event confidence_threshold."},
     )
     iou_threshold: float = field(
-        default=0.,
+        default=0.1,
         metadata={"help": "The minimum IoU that is needed for a prediction to be counted as "
                           "overlapping. 0 means that even a single frame overlap is enough, "
                           "while 1 means that only a perfect overlap is counted as overlap."},
@@ -132,6 +134,7 @@ class ExpandedModelCriterionConfig(ModelCriterionConfig):
     )
 
     can_sum: bool = True
+    confidence_threshold: float = field(default=0.5, metadata={"help": "Event operating confidence cutoff; AP sweeps fixed proposals."})
 
 
 @register_criterion("finetunecriterion", dataclass=LabelSmoothedCrossEntropyCriterionConfigModifiedLogs)
@@ -159,6 +162,7 @@ class FinetuneCrossEntropyCriterion(LabelSmoothedCrossEntropyCriterion):
             verbose_tensorboard_logging,
             ignore_prefix_size=0,
             report_accuracy=False,
+            confidence_threshold=0.5,
     ):
         super().__init__(task=task,
                          sentence_avg=sentence_avg,
@@ -169,6 +173,7 @@ class FinetuneCrossEntropyCriterion(LabelSmoothedCrossEntropyCriterion):
         self.segmentation_metrics = segmentation_metrics
         self.use_focal_loss = use_focal_loss
         self.metric_threshold = metric_threshold
+        self.confidence_threshold = confidence_threshold
         self.iou_threshold = iou_threshold
         self.sigma_s = sigma_s
         self.maxfilt_s = maxfilt_s
@@ -267,7 +272,17 @@ class FinetuneCrossEntropyCriterion(LabelSmoothedCrossEntropyCriterion):
             logging_output["finetune/fp"] = utils.item(fp)
             logging_output["finetune/tn"] = utils.item(tn)
             logging_output["finetune/fn"] = utils.item(fn)
-        if self.verbose_tensorboard_logging and not model.training:
+        if not model.training and self.segmentation_metrics:
+            event_batch = {
+                "probs": torch.sigmoid(model.get_logits(net_output, reshape=False)).detach().cpu(),
+                "targets": model.get_targets(sample, net_output, reshape=False).detach().cpu(),
+                "padding_mask": net_output.get("padding_mask"),
+                "source_size": sample["net_input"]["source"].size(-1),
+            }
+            if event_batch["padding_mask"] is not None:
+                event_batch["padding_mask"] = event_batch["padding_mask"].detach().cpu()
+            retain_validation_batch(event_batch)
+        if self.verbose_tensorboard_logging and not self.segmentation_metrics and not model.training:
             self.can_sum = False
             logging_output["_predictions"] = torch.sigmoid(model.get_logits(net_output, reshape=False))
             logging_output["_targets"] = model.get_targets(sample, net_output, reshape=False)

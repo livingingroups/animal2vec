@@ -173,6 +173,9 @@ def animal2vec_audio_main(cfg: FairseqConfig) -> None:
 
     # Load the latest checkpoint if one is available and restore the
     # corresponding train iterator
+    from checkpoint_metrics import install_checkpoint_metric_guard
+    install_checkpoint_metric_guard(trainer, cfg, checkpoint_utils, PathManager.exists,
+                                    early_stopping=should_stop_early)
     extra_state, epoch_itr = checkpoint_utils.load_checkpoint(
         cfg.checkpoint,
         trainer,
@@ -529,7 +532,8 @@ def validate(
         # create a new root metrics aggregator so validation metrics
         # don't pollute other aggregators (e.g., train meters)
         is_master = distributed_utils.is_master(cfg.distributed_training)
-        with metrics.aggregate(new_root=True) as agg:
+        from event_evaluation import collect_validation_batches, global_validation_events, validation_event_metrics, run_validation_step
+        with metrics.aggregate(new_root=True) as agg, collect_validation_batches() as local_event_batches:
             for i, sample in enumerate(progress):
                 # debug
                 # print(f"val sample i={i} source.shape: {sample['target'].shape}")
@@ -538,18 +542,22 @@ def validate(
                         and i > cfg.dataset.max_valid_steps
                 ):
                     break
-                trainer.valid_step(sample)
+                run_validation_step(trainer, sample)
 
         # log validation stats
         # only tracking the best metric on the 1st validation subset
         tracking_best = subset_idx == 0
-        stats = get_valid_stats(cfg, trainer, agg.get_smoothed_values(), tracking_best)
+        event_result = global_validation_events(trainer.get_model(), local_event_batches, cfg)
+        validation_stats = agg.get_smoothed_values()
+        validation_stats.update(validation_event_metrics(event_result))
+        stats = get_valid_stats(cfg, trainer, validation_stats, tracking_best)
         num_updates = stats["num_updates"]
         if cfg.task.verbose_tensorboard_logging and is_master:
             logger.info('begin metric logging on master gpu')
             tensorboard_writer_method = getattr(progress, "_writer", None)
             nn.log_metrics(tensorboard_writer_method, trainer.get_model(), agg, cfg,
-                           num_updates, cfg.dataset.valid_subset)
+                           num_updates, cfg.dataset.valid_subset,
+                           event_result=event_result, event_batches=local_event_batches)
 
         if hasattr(task, "post_validate"):
             task.post_validate(trainer.get_model(), stats, agg)

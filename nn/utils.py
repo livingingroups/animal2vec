@@ -211,7 +211,53 @@ def stack_to_numpy(tensor_list):
     return out_tensor.detach().cpu().numpy()
 
 
-def log_metrics(tensorboard_writer_method, model, stats, cfg, num_updates, train_str="train"):
+def log_metrics(tensorboard_writer_method, model, stats, cfg, num_updates, train_str="train",
+                event_result=None, event_batches=None):
+    """Report frame metrics separately from correct global event metrics."""
+    from event_evaluation import validation_event_metrics
+    values = validation_event_metrics(event_result)
+    frame_probs, frame_targets = [], []
+    if cfg.criterion.segmentation_metrics:
+        for batch in event_batches or []:
+            prob, target = batch["probs"], batch["targets"]
+            if target.dim() != prob.dim():
+                target = torch.nn.functional.one_hot(target.long(), prob.size(-1))
+            mask = batch.get("padding_mask")
+            valid = torch.ones(prob.shape[:2], dtype=torch.bool) if mask is None else ~mask
+            frame_probs.append(prob[valid].numpy())
+            frame_targets.append(target[valid].numpy())
+    else:
+        frame_probs.append(stats["_predictions"].tensor.float().cpu().numpy().reshape(-1, len(eval(cfg.task.unique_labels))))
+        frame_targets.append(stats["_targets"].tensor.long().cpu().numpy().reshape(frame_probs[-1].shape))
+    if frame_probs and sum(len(x) for x in frame_probs):
+        probs, targets = np.concatenate(frame_probs), np.concatenate(frame_targets)
+        supported = targets.sum(axis=0) > 0
+        frame_key = "frame_mAP_local" if torch.distributed.is_initialized() else "frame_mAP"
+        values[frame_key] = float(average_precision_score(targets[:, supported], probs[:, supported])) if supported.any() else float("nan")
+    logger.info("Validation metrics (event AP uses fixed scored proposals): %s", values)
+    if callable(tensorboard_writer_method):
+        writer = tensorboard_writer_method(train_str)
+        for key, value in values.items():
+            writer.add_scalar(key, value, num_updates)
+        if cfg.criterion.segmentation_metrics:
+            events = event_result
+            # Detection PR has no true-negative count. Plot actual count-derived
+            # PR points instead of sending synthetic classification examples.
+            for name, curve in [("event_micro_PR", events["curve"])] + [
+                    ("event_class_{}_PR".format(i), entry["curve"])
+                    for i, entry in enumerate(events["classwise"])]:
+                figure, axis = plt.subplots()
+                axis.step([point["recall"] for point in curve],
+                          [point["precision"] for point in curve], where="post")
+                axis.set(xlabel="Recall (all truths)", ylabel="Precision", xlim=(0, 1), ylim=(0, 1))
+                writer.add_figure(name, figure, num_updates)
+                plt.close(figure)
+        writer.flush()
+    return values
+
+
+def log_legacy_metrics(tensorboard_writer_method, model, stats, cfg, num_updates, train_str="train"):
+    """Historical padded pseudo-classification report; not event AP."""
     with torch.inference_mode():
         unique_labels = eval(cfg.task.unique_labels)
         use_segs = cfg.criterion.segmentation_metrics
@@ -249,7 +295,7 @@ def log_metrics(tensorboard_writer_method, model, stats, cfg, num_updates, train
             #     print("\n probs[{:02.0f},:,-1]".format(xx), probs[xx, :, -1])
             #     print("\n extracted segments probs", [probs[xx, x:y, -1] for x, y in seg_target_idx[xx][-1]])
 
-            pr, ta, ios, sp, me = model.get_segmented_probs_and_targets(
+            pr, ta, ios, sp, me = model.get_legacy_segmented_probs_and_targets(
                 {
                     "target": torch.tensor(labels),
                     "seg_target_idx": seg_target_idx,
@@ -424,7 +470,7 @@ def get_intervalls(data, shift=0):
 
 def avg_pooling(time, preds, method_dict):
     # Do the average pooling
-    kernel_size = round(method_dict["fe_sample_rate"] * method_dict["sigma_s"])
+    kernel_size = max(1, min(preds.numel(), round(method_dict["fe_sample_rate"] * method_dict["sigma_s"])))
     avg_pool_op = torch.nn.AvgPool1d(
         kernel_size=kernel_size,
         stride=1
@@ -440,7 +486,7 @@ def avg_pooling(time, preds, method_dict):
 
 def max_pooling(time, preds, method_dict):
     # Do the average pooling
-    kernel_size = round(method_dict["fe_sample_rate"] * method_dict["sigma_s"])
+    kernel_size = max(1, min(preds.numel(), round(method_dict["fe_sample_rate"] * method_dict["sigma_s"])))
     max_pool_op = torch.nn.MaxPool1d(
         kernel_size=kernel_size,
         stride=1
@@ -515,9 +561,9 @@ def filter_indicators(signal, indicator, select=np.argmax, debug=False):
     for idx in locations:
         if debug:
             print(f'{idx} last {last}, {idx - last} : {idx - last > 1}')
-        if idx - last > 1:
+        if start is None or idx - last > 1:
             if start is not None:
-                stat_idx = select(signal[start:idx + 1])
+                stat_idx = select(signal[start:last + 1])
                 ind_list.append(start + stat_idx)
             current = start = idx
         else:
@@ -527,7 +573,7 @@ def filter_indicators(signal, indicator, select=np.argmax, debug=False):
 
     # Handle last one
     if start is not None:
-        stat_idx = select(signal[start:locations[-1]])
+        stat_idx = select(signal[start:locations[-1] + 1])
         ind_list.append(start + stat_idx)
 
     return ind_list
@@ -548,16 +594,18 @@ def canny(time_s, signal, method_dict):
     :param plot:  Plots to aid in interpretation
     :return:  regions of signal as Nx2 matrix of indices
     """
-    sigma_s = method_dict["sigma_s"],
-    maxfilt_s = method_dict["maxfilt_s"],
-    max_duration_s = method_dict["max_duration_s"],
+    sigma_s = method_dict["sigma_s"]
+    maxfilt_s = method_dict["maxfilt_s"]
+    max_duration_s = method_dict["max_duration_s"]
     lowP = method_dict["lowP"]
     N = signal.shape[0]
+    if N < 2 or np.max(signal) < lowP:
+        return np.empty((0, 2), dtype=int)
     adv_s = time_s[1] - time_s[0]
     max_duration_N = max_duration_s / adv_s
 
     # Smooth the input signal with a Gaussian smooth
-    sigma_N = sigma_s // adv_s
+    sigma_N = max(float(sigma_s / adv_s), 0.5)
     smoothed = gaussian_filter1d(signal, sigma=sigma_N)
     # Use derivative filter to find transitions
     derivative = gaussian_laplace(smoothed, sigma=sigma_N)
@@ -569,7 +617,7 @@ def canny(time_s, signal, method_dict):
 
     # indicator functions for where we exceed threshold
     # We store filter outputs that we might need again
-    maxfilt_N = int(maxfilt_s // adv_s)
+    maxfilt_N = max(1, int(maxfilt_s // adv_s))
     filtered_min_deriv = minimum_filter1d(derivative, maxfilt_N)
     # Strong increases in signal with strong negative derivatives
     maxI = filtered_min_deriv < -tau
@@ -709,6 +757,19 @@ class FusedSegmentationMixin:
             return 1.
 
     def get_segmented_probs_and_targets(self, sample, probs, method_dict,
+                                      method="avg", focal_only=False):
+        """Correct event evaluation; legacy padded tensors have an explicit name."""
+        from event_evaluation import extract_events
+        from event_metrics import evaluate_events
+        batch = {"probs": probs, "targets": sample["target"],
+                 "source_size": sample["source_size"], "padding_mask": sample.get("padding_mask")}
+        predictions, truths = extract_events(self, batch, method_dict, method)
+        result = evaluate_events(predictions, truths, probs.size(-1),
+                                 iou_threshold=method_dict.get("iou_threshold", .1),
+                                 confidence_threshold=method_dict.get("confidence_threshold", .5))
+        return {"predictions": predictions, "truths": truths, "metrics": result}
+
+    def get_legacy_segmented_probs_and_targets(self, sample, probs, method_dict,
                                         method="avg", focal_only=False):
         targets = sample["target"]
         if targets.dim() == probs.dim():
@@ -888,7 +949,7 @@ class FusedSegmentationMixin:
 
         # This is the kernel size for all methods, if a sample is
         # smaller than that, we continue
-        kernel_size = round(method_dict["fe_sample_rate"] * method_dict["sigma_s"])
+        kernel_size = max(1, min(probs.size(1), round(method_dict["fe_sample_rate"] * method_dict["sigma_s"])))
 
         # Get the fused intervals
         time_intervals, idx_intervals, likelihoods = [], [], []

@@ -137,7 +137,7 @@ def get_parser():
     )
     parser.add_argument(
         "--iou_threshold",
-        default=0.,
+        default=0.1,
         type=float,
         help="The minimum IoU that is needed for a prediction to be counted as "
              "overlapping with focal. 0 means that even a single frame overlap is enough, "
@@ -266,7 +266,7 @@ def main(args):
             for samples in tqdm(dataloader,
                                 desc="Starting inference"):
                 # print(targets.size())
-                source = samples["source"].squeeze()
+                source = samples["source"]
                 # print(source.size())
                 res = model.extract_features(source=source.to(device))
                 targets = samples["target"]
@@ -290,46 +290,27 @@ def main(args):
                             probs = torch.softmax(res["encoder_out"].float(), -1)
                         else:
                             probs = torch.sigmoid(res["encoder_out"].float())
-                    if not args.use_softmax:
-                        pr, ta, ios, sp, me = model.get_segmented_probs_and_targets(
-                            samples,
-                            torch.tensor(probs), method_dict,
-                            method=args.method
-                        )
-
+                    from event_evaluation import extract_events
+                    event_predictions, event_truths = extract_events(model, {
+                        "probs": probs, "targets": targets,
+                        "source_size": source.size(-1), "padding_mask": res.get("padding_mask")
+                    }, method_dict, args.method)
                     bs = probs.size(0)
                     time_dim = probs.size(1)
                     likelihoods_export = probs.detach().cpu().numpy()
                     targets_export = targets.detach().cpu().numpy()
-                    if not args.use_softmax:
-                        segmented_likelihoods_export = pr.detach().cpu().numpy()
-                        segmented_targets_export = ta.detach().cpu().numpy()
-                    else:
-                        segmented_likelihoods_export = likelihoods_export.copy()
-                        segmented_targets_export = targets_export.copy()
-                    segmented_likelihoods_export = segmented_likelihoods_export.reshape(bs, time_dim, -1)
-                    segmented_targets_export = segmented_targets_export.reshape(bs, time_dim, -1)
-
                     like_tar_shapes = likelihoods_export.shape == targets_export.shape
-                    seg_like_seg_tar_shapes = segmented_likelihoods_export.shape == segmented_targets_export.shape
-                    seg_like_like_shapes = segmented_likelihoods_export.shape == likelihoods_export.shape
-                    seg_tar_tar_shapes = segmented_targets_export.shape == targets_export.shape
                     _assert(
-                        like_tar_shapes and seg_like_seg_tar_shapes and seg_like_like_shapes and seg_tar_tar_shapes,
+                        like_tar_shapes,
                         "Predictions and Target do not share the first two dimensions.\n"
                         "Model Name: {},"
-                        "Predictions Shape: {}, Target Shape {},"
-                        "Segmented Predictions Shape: {}, Segmented Target Shape {}".format(
+                        "Predictions Shape: {}, Target Shape {}".format(
                             model.__class__.__name__,
-                            likelihoods_export.shape, targets_export.shape,
-                            segmented_likelihoods_export.shape, segmented_targets_export.shape
+                            likelihoods_export.shape, targets_export.shape
                         )
                     )
 
-                    for enu, (like, seg_like, seg_tar, tar) in enumerate(zip(likelihoods_export,
-                                                                             segmented_likelihoods_export,
-                                                                             segmented_targets_export,
-                                                                             targets_export)):  # Iterate over Batch
+                    for enu, (like, tar) in enumerate(zip(likelihoods_export, targets_export)):
                         # for enu, (like, tar) in enumerate(zip(likelihoods_export,
                         #                                       targets_export)):  # Iterate over Batch
                         # Create group with unix index
@@ -341,9 +322,12 @@ def main(args):
                         fn_pred = dataset.text_compressor.decompress(fn_pred)
                         grp_pred.create_dataset("fname", data=fn_pred)
                         grp_pred.create_dataset("likelihood", data=like, dtype=np.float32)  # BTC
-                        if not args.use_softmax:
-                            grp_pred.create_dataset("segmented_likelihood", data=seg_like, dtype=np.float32)  # BTC
-                            grp_pred.create_dataset("segmented_target", data=seg_tar, dtype=np.float32)  # BTC
+                        recording = ":{}".format(enu)
+                        detections = [[p.label, p.start, p.end, p.score] for p in event_predictions if p.recording == recording]
+                        truths = [[t.label, t.start, t.end] for t in event_truths if t.recording == recording]
+                        grp_pred.attrs["event_schema_version"] = 1
+                        grp_pred.create_dataset("event_predictions", data=np.asarray(detections, dtype=np.float64).reshape(-1, 4))
+                        grp_pred.create_dataset("event_truths", data=np.asarray(truths, dtype=np.float64).reshape(-1, 3))
                         grp_pred.create_dataset("target", data=tar, dtype=np.float32)  # BTC
 
                 if args.export_embeddings:

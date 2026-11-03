@@ -914,6 +914,21 @@ class Data2VecMultiModel(BaseFairseqModel, FusedSegmentationMixin):
             if self.cfg.clone_batch > 1:
                 target = target.repeat_interleave(self.cfg.clone_batch, 0)
 
+            # Log the decoded timeline before the loss selects shuffled masked
+            # tokens. Token-selection arrays are not temporal event proposals.
+            if self.cfg.segmentation_metrics and not self.training:
+                event_padding = padding_mask
+                if event_padding is not None and event_padding.size(0) != x_lin_eval.size(0):
+                    event_padding = event_padding.repeat_interleave(self.cfg.clone_batch, 0)
+                event_padding = feature_extractor.convert_padding_mask(x_lin_eval, event_padding)
+                from event_evaluation import retain_validation_batch
+                retain_validation_batch({
+                    "probs": torch.sigmoid(x_lin_eval).detach().cpu(),
+                    "targets": target.detach().cpu(),
+                    "padding_mask": event_padding.detach().cpu() if event_padding is not None else None,
+                    "source_size": source.size(-1),
+                })
+
             # print("\n target.size pre masking", target.size())
             if target.size(1) == masked_b.size(1):
                 target = target[masked_b]
@@ -946,7 +961,7 @@ class Data2VecMultiModel(BaseFairseqModel, FusedSegmentationMixin):
             result["pretrain/fn"] = fn
             result["losses"]["linear_eval_loss"] = linear_eval_loss
 
-            if self.verbose_tensorboard_logging and not self.training:
+            if self.verbose_tensorboard_logging and not self.cfg.segmentation_metrics and not self.training:
                 result["_predictions"] = torch.sigmoid(x_lin_eval)
                 # print("\n writing ", result["_predictions"].size(), "to results out dict \n")
                 result["_targets"] = target
