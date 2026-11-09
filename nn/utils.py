@@ -500,7 +500,7 @@ def max_pooling(time, preds, method_dict):
     return get_intervalls(flattened_regions, round(kernel_size / 2))
 
 
-def fuse_to_segmented_predictions(time, preds, method_dict, method="avg"):
+def fuse_to_segmented_predictions(time, preds, method_dict, method="max"):
     # time = time.clone().detach().numpy() / method_dict["sample_rate"]
     assert "sample_rate" in method_dict
     assert "sigma_s" in method_dict
@@ -757,7 +757,7 @@ class FusedSegmentationMixin:
             return 1.
 
     def get_segmented_probs_and_targets(self, sample, probs, method_dict,
-                                      method="avg", focal_only=False):
+                                      method="max", focal_only=False):
         """Correct event evaluation; legacy padded tensors have an explicit name."""
         from event_evaluation import extract_events
         from event_metrics import evaluate_events
@@ -918,7 +918,7 @@ class FusedSegmentationMixin:
             raise NotImplementedError("'get_segmented_logits_and_targets' is currently"
                                       "only implemented for non-one-hot targets")
 
-    def fuse_predict(self, sample_size, probs, method_dict, method="avg", multiplier=0, bs=None):
+    def fuse_predict(self, sample_size, probs, method_dict, method="max", multiplier=0, bs=None):
         # Build the time vector and reshape to account for a single file that is
         # sharded into a single batch
         # the base time is the overal length of a single segment (Default is 10s) times the number in the batch

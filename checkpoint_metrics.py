@@ -24,15 +24,15 @@ def metric_identity(cfg):
     if selector.startswith("event_"):
         definition.update({"version": EVENT_DEFINITION_VERSION,
                            **{key: _get(cfg, "criterion", key, default) for key, default in
-                              (("iou_threshold", .1), ("metric_threshold", .25), ("method", "avg"),
-                               ("sigma_s", .1), ("maxfilt_s", .1), ("max_duration_s", .5), ("lowP", .125))},
+                              (("iou_threshold", .1), ("metric_threshold", .15), ("method", "max"),
+                               ("sigma_s", .005), ("maxfilt_s", .1), ("max_duration_s", .5), ("lowP", .125))},
                            "sample_rate": _get(cfg, "task", "sample_rate"),
                            "conv_feature_layers": _get(cfg, "task", "conv_feature_layers")})
         if "average_precision" not in selector:
             definition["confidence_threshold"] = _get(cfg, "criterion", "confidence_threshold", .5)
     else:
         definition.update({"version": "frame-objective-v1",
-                           "metric_threshold": _get(cfg, "criterion", "metric_threshold", .25),
+                           "metric_threshold": _get(cfg, "criterion", "metric_threshold", .15),
                            "use_focal_loss": _get(cfg, "criterion", "use_focal_loss", True)})
     return {"selector": selector,
             "maximize": bool(_get(cfg, "checkpoint", "maximize_best_checkpoint_metric", False)),

@@ -53,9 +53,6 @@ criterion:
   report_accuracy: true
   segmentation_metrics: true
   use_focal_loss: true  # this overrides label smoothing and uses the focal loss instead
-  metric_threshold: .175  # The minimum likelihood which is deemed a prediction
-  method: "avg"  # Parameters for the segmentation detection
-  sigma_s: 0.1
   maxfilt_s: 0.1
   max_duration_s: 0.5
   lowP: 0.125

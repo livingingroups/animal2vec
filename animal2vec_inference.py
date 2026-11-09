@@ -101,7 +101,7 @@ def get_parser():
     )
     parser.add_argument(
         "--method",
-        default="avg",
+        default="max",
         type=str,
         choices=["avg", "max", "canny"],
         help="Which method to use for fusing the predictions into time bins."
@@ -111,7 +111,7 @@ def get_parser():
     )
     parser.add_argument(
         "--sigma-s",
-        default=0.1,
+        default=0.005,
         type=float,
         help="Size of Gaussian (std dev) in seconds for the canny method. "
              "Filter width in seconds for avg and max methods.",

@@ -40,7 +40,7 @@ class LabelSmoothedCrossEntropyCriterionConfigModifiedLogs(LabelSmoothedCrossEnt
         metadata={"help": "if set, we use the focal loss instead of label smoothed CE"},
     )
     metric_threshold: float = field(
-        default=0.25,
+        default=0.15,
         metadata={"help": "Fixed avg/max proposal cutoff and frame decision threshold; separate from event confidence_threshold."},
     )
     iou_threshold: float = field(
@@ -50,7 +50,7 @@ class LabelSmoothedCrossEntropyCriterionConfigModifiedLogs(LabelSmoothedCrossEnt
                           "while 1 means that only a perfect overlap is counted as overlap."},
     )
     sigma_s: float = field(
-        default=0.1,
+        default=0.005,
         metadata={"help": "Size of Gaussian (std dev) in seconds for the canny method. "
                           "Filter width in seconds for avg and max methods."},
     )
@@ -71,7 +71,7 @@ class LabelSmoothedCrossEntropyCriterionConfigModifiedLogs(LabelSmoothedCrossEnt
                           "Only used when method=canny"},
     )
     method: str = field(
-        default="avg",
+        default="max",
         metadata={"help": "Which method to use for fusing the predictions into time bins."
                           "avg: Average pooling, then thresholding."
                           "max: Max pooling, then thresholding."
@@ -95,7 +95,7 @@ class ExpandedModelCriterionConfig(ModelCriterionConfig):
         metadata={"help": "if set, we use the focal loss instead of label smoothed CE"},
     )
     metric_threshold: float = field(
-        default=0.25,
+        default=0.15,
         metadata={"help": "Fixed avg/max proposal cutoff and frame decision threshold; separate from event confidence_threshold."},
     )
     iou_threshold: float = field(
@@ -105,7 +105,7 @@ class ExpandedModelCriterionConfig(ModelCriterionConfig):
                           "while 1 means that only a perfect overlap is counted as overlap."},
     )
     sigma_s: float = field(
-        default=0.1,
+        default=0.005,
         metadata={"help": "Size of Gaussian (std dev) in seconds for the canny method. "
                           "Filter width in seconds for avg and max methods."},
     )
@@ -126,7 +126,7 @@ class ExpandedModelCriterionConfig(ModelCriterionConfig):
                           "Only used when method=canny"},
     )
     method: str = field(
-        default="avg",
+        default="max",
         metadata={"help": "Which method to use for fusing the predictions into time bins."
                           "avg: Average pooling, then thresholding."
                           "max: Max pooling, then thresholding."

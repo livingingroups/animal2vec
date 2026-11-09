@@ -53,7 +53,7 @@ def target_intervals(values):
             start = None
 
 
-def extract_events(model, batch, method_dict, method="avg", recording_prefix=""):
+def extract_events(model, batch, method_dict, method="max", recording_prefix=""):
     """Extract real proposals/truths; no fake FN records or background padding.
 
     The existing fuser returns inclusive index endpoints. Conversion to the
@@ -94,7 +94,7 @@ def extract_events(model, batch, method_dict, method="avg", recording_prefix="")
     return predictions, truths
 
 
-def evaluate_batches(model, batches, num_classes, method_dict, method="avg",
+def evaluate_batches(model, batches, num_classes, method_dict, method="max",
                      iou_threshold=.1, confidence_threshold=.5):
     predictions, truths = [], []
     for index, batch in enumerate(batches):
